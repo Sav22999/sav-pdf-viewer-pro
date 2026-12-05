@@ -1,0 +1,25 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20pt"
+    android:height="20pt"
+    android:viewportWidth="14"
+    android:viewportHeight="14">
+    <!-- Bulleted list filling the whole 14x14 box, like ic_all_bookmarks. -->
+    <path
+        android:fillColor="?attr/colorOnPrimary"
+        android:pathData="M1.5,0.5A1.5,1.5 0,1 1,1.5,3.5A1.5,1.5 0,1 1,1.5,0.5Z" />
+    <path
+        android:fillColor="?attr/colorOnPrimary"
+        android:pathData="M1.5,5.5A1.5,1.5 0,1 1,1.5,8.5A1.5,1.5 0,1 1,1.5,5.5Z" />
+    <path
+        android:fillColor="?attr/colorOnPrimary"
+        android:pathData="M1.5,10.5A1.5,1.5 0,1 1,1.5,13.5A1.5,1.5 0,1 1,1.5,10.5Z" />
+    <path
+        android:fillColor="?attr/colorOnPrimary"
+        android:pathData="M5.25,0.75L12.75,0.75C13.44,0.75 14,1.31 14,2C14,2.69 13.44,3.25 12.75,3.25L5.25,3.25C4.56,3.25 4,2.69 4,2C4,1.31 4.56,0.75 5.25,0.75Z" />
+    <path
+        android:fillColor="?attr/colorOnPrimary"
+        android:pathData="M5.25,5.75L12.75,5.75C13.44,5.75 14,6.31 14,7C14,7.69 13.44,8.25 12.75,8.25L5.25,8.25C4.56,8.25 4,7.69 4,7C4,6.31 4.56,5.75 5.25,5.75Z" />
+    <path
+        android:fillColor="?attr/colorOnPrimary"
+        android:pathData="M5.25,10.75L12.75,10.75C13.44,10.75 14,11.31 14,12C14,12.69 13.44,13.25 12.75,13.25L5.25,13.25C4.56,13.25 4,12.69 4,12C4,11.31 4.56,10.75 5.25,10.75Z" />
+</vector>

@@ -43,6 +43,7 @@ import com.saverio.pdfviewer.db.DatabaseHandler
 import com.saverio.pdfviewer.db.FilesModel
 import com.saverio.pdfviewer.ui.BookmarksItemAdapter
 import com.saverio.pdfviewer.ui.SavPdfViewerLinkHandler
+import com.saverio.pdfviewer.ui.TableOfContentsAdapter
 import io.legere.pdfiumandroid.PdfDocument
 import io.legere.pdfiumandroid.PdfiumCore
 import java.io.File
@@ -68,6 +69,14 @@ import kotlinx.coroutines.*
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+
+// Safety limits when flattening a PDF outline (malformed files can be huge or deeply nested).
+private const val MAX_TABLE_OF_CONTENTS_ENTRIES = 5000
+private const val MAX_TABLE_OF_CONTENTS_DEPTH = 32
+// In portrait, more "file" actions than this in the menu are split over two rows.
+private const val MAX_SECONDARY_ACTIONS_PER_PORTRAIT_ROW = 5
+// Upper bound of an animated page jump (the renderer animates for ~400 ms).
+private const val ANIMATED_JUMP_MAX_DURATION_MS = 1500L
 
 class PDFViewer : AppCompatActivity() {
     private data class MenuActionLayoutSnapshot(
@@ -167,6 +176,13 @@ class PDFViewer : AppCompatActivity() {
         handleTopBarAutoHideTick()
     }
 
+    // Never auto-hide the toolbar while a bottom sheet (bookmarks, table of
+    // contents, …) is open: it would be shown again when the sheet closes, and
+    // that toolbar resize (see applyPdfViewSafeAreaInsets) during the animated
+    // jump to the chosen page could snap the document back to the top.
+    private fun canAutoHideTopBar(): Boolean =
+        showingTopBar && !menuOpened && !searchPanelVisible && !isGoToDialogVisible() && dialog == null
+
     private fun handleTopBarAutoHideTick() {
         if (keepTopBarVisibleForOpenError) {
             topBarAutoHideDeadlineAtMs = 0L
@@ -174,12 +190,12 @@ class PDFViewer : AppCompatActivity() {
         }
         val remainingDelayMs = topBarAutoHideDeadlineAtMs - SystemClock.uptimeMillis()
         if (remainingDelayMs > 0L) {
-            if (showingTopBar && !menuOpened && !searchPanelVisible && !isGoToDialogVisible()) {
+            if (canAutoHideTopBar()) {
                 topBarUiHandler.postDelayed(topBarAutoHideRunnable, remainingDelayMs)
             }
             return
         }
-        if (showingTopBar && !menuOpened && !searchPanelVisible && !isGoToDialogVisible()) {
+        if (canAutoHideTopBar()) {
             topBarAutoHideDeadlineAtMs = 0L
             hideTopBar(fullHiding = true)
         }
@@ -192,6 +208,12 @@ class PDFViewer : AppCompatActivity() {
     private var suppressPageCallbacksDuringRestore = false
     private var pendingRestoredLogicalPage: Int? = null
     private var pendingProgrammaticLogicalPage: Int? = null
+    // Target of the animated jump in progress (table of contents, bookmarks,
+    // go-to…) and when it started. The renderer reports the target page as
+    // current as soon as the animation starts, so this is tracked separately:
+    // a resize of the view (toolbar shown/hidden) stops the animation half way.
+    private var animatedJumpTarget: Int? = null
+    private var animatedJumpStartedAtMs: Long = 0L
     private var pendingScrollbarSyncProgress: Float? = null
     private val goToUiHandler by lazy { Handler(Looper.getMainLooper()) }
     private val goToVisibilityDebounceMs = 60L
@@ -208,6 +230,8 @@ class PDFViewer : AppCompatActivity() {
     private var searchResults: List<PdfOcrEngine.SearchResult> = emptyList()
     private var searchResultIndex: Int = 0
     private var hasAutoNavigatedToFirstSearchResult: Boolean = false
+    // Flattened outline of the opened document; null until first requested.
+    private var tableOfContentsCache: List<TableOfContentsAdapter.Entry>? = null
     private var searchPanelVisible: Boolean = false
     private var currentSearchQuery: String = ""
     private var searchCaseSensitive: Boolean = false
@@ -801,7 +825,7 @@ class PDFViewer : AppCompatActivity() {
             topBarAutoHideDeadlineAtMs = 0L
             return
         }
-        if (showingTopBar && !menuOpened && !searchPanelVisible && !isGoToDialogVisible()) {
+        if (canAutoHideTopBar()) {
             topBarAutoHideDeadlineAtMs = SystemClock.uptimeMillis() + topBarAutoHideDelayMs
             topBarUiHandler.postDelayed(topBarAutoHideRunnable, topBarAutoHideDelayMs)
         } else {
@@ -1178,6 +1202,7 @@ class PDFViewer : AppCompatActivity() {
                 }
                 .onLoad {
                     lastPosition = getPdfPage(fileId)
+                    tableOfContentsCache = null
                     /*pdfViewer.positionOffset = 1F
                     totalPages = pdfViewer.currentPage + 1*/
                     //TODO
@@ -1901,7 +1926,134 @@ class PDFViewer : AppCompatActivity() {
             true
         }
 
+        val tableOfContentsButton: ImageView = findViewById(R.id.buttonTableOfContentsToolbar)
+        tableOfContentsButton.setOnClickListener {
+            showTableOfContents(pathName)
+            resetHideTopBarCounter()
+            hideMenuPanel()
+        }
+        tableOfContentsButton.setOnLongClickListener {
+            showTooltip(R.string.tooltip_table_of_contents)
+            true
+        }
+
         resetHideTopBarCounter()
+    }
+
+    /**
+     * Returns the PDF outline ("table of contents") flattened in document
+     * order, or an empty list when the document has none. The result is
+     * cached per opened document (see [tableOfContentsCache]).
+     */
+    private fun loadTableOfContents(): List<TableOfContentsAdapter.Entry> {
+        tableOfContentsCache?.let { return it }
+        if (!::pdfViewer.isInitialized || totalPages <= 0) return emptyList()
+
+        val outline = try {
+            pdfViewer.tableOfContents
+        } catch (t: Throwable) {
+            null
+        } ?: return emptyList()
+
+        val entries = mutableListOf<TableOfContentsAdapter.Entry>()
+        fun walk(items: List<com.shockwave.pdfium.PdfDocument.Bookmark>, level: Int) {
+            for (item in items) {
+                if (entries.size >= MAX_TABLE_OF_CONTENTS_ENTRIES) return
+                val title = item.title?.trim().orEmpty()
+                val page = item.pageIdx
+                // Skip entries without a title or pointing outside the document
+                // (e.g. external links), but keep their children.
+                val isValid = title.isNotEmpty() && page >= 0 && page < totalPages
+                if (isValid) {
+                    entries.add(TableOfContentsAdapter.Entry(title, page.toInt(), level))
+                }
+                if (item.hasChildren() && level < MAX_TABLE_OF_CONTENTS_DEPTH) {
+                    walk(item.children, if (isValid) level + 1 else level)
+                }
+            }
+        }
+        walk(outline, 0)
+
+        tableOfContentsCache = entries
+        return entries
+    }
+
+    private fun hasTableOfContents(): Boolean = loadTableOfContents().isNotEmpty()
+
+    fun showTableOfContents(pathName: String) {
+        hideGoToDialog()
+        hideMenuPanel()
+        hideSearchPanel(clearState = false)
+        hideSelectionPanel()
+
+        val entries = loadTableOfContents()
+        val currentPage = getCurrentLogicalPage()
+        // The chapter containing the current page is the last entry starting
+        // at or before it.
+        val currentIndex = entries.indexOfLast { it.pageIndex <= currentPage }
+
+        dialog = BottomSheetDialog(this)
+        // Open fully expanded: a collapsed sheet (e.g. in landscape) would
+        // only show one or two entries of a potentially long outline.
+        dialog!!.behavior.skipCollapsed = true
+        dialog!!.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+        val view = layoutInflater.inflate(R.layout.bottom_sheet_table_of_contents, null)
+        view.setBackgroundResource(R.drawable.border_bottomsheet)
+        dialog!!.setContentView(view)
+        dialog!!.dismissWithAnimation = true
+        dialog!!.setCancelable(true)
+        dialog!!.setOnShowListener {
+            // Paint the sheet container too: edge-to-edge it is padded for the
+            // system bars, and its default (white) background would show there.
+            dialog?.findViewById<FrameLayout>(com.google.android.material.R.id.design_bottom_sheet)
+                ?.setBackgroundResource(R.drawable.border_bottomsheet)
+            val list: RecyclerView = view.findViewById(R.id.tableOfContentsList)
+            val emptyText: TextView = view.findViewById(R.id.noTableOfContentsText)
+            if (entries.isEmpty()) {
+                emptyText.visibility = View.VISIBLE
+                list.visibility = View.GONE
+                return@setOnShowListener
+            }
+            emptyText.visibility = View.GONE
+            list.visibility = View.VISIBLE
+            val layoutManager = LinearLayoutManager(this)
+            list.layoutManager = layoutManager
+            list.setHasFixedSize(false)
+            val fileKey = getTheFileName(pathName, 0).toMD5() //file-id
+            val databaseHandler = DatabaseHandler(this)
+            list.adapter = TableOfContentsAdapter(
+                entries = entries,
+                currentIndex = currentIndex,
+                isPageBookmarked = { page ->
+                    databaseHandler.checkBookmark(fileId = fileKey, page = page)
+                },
+                onToggleBookmark = { entry ->
+                    val existing = databaseHandler.getBookmarks(fileId = fileKey, page = entry.pageIndex)
+                    if (existing.isNotEmpty()) {
+                        existing.mapNotNull { it.id }.forEach { databaseHandler.deleteBookmark(it) }
+                    } else {
+                        databaseHandler.add(
+                            bookmark = BookmarksModel(
+                                id = null, date = getNow(), file = fileKey, page = entry.pageIndex, ""
+                            )
+                        )
+                    }
+                }
+            ) { entry ->
+                goToPage(entry.pageIndex, true)
+            }
+            if (currentIndex > 0) {
+                // Keep the current chapter in view, with the previous one above it.
+                layoutManager.scrollToPositionWithOffset(currentIndex - 1, 0)
+            }
+        }
+        dialog!!.setOnDismissListener {
+            dialog = null
+            showTopBar(showGoTop = !(pdfViewer.currentYOffset == 0F))
+            // A bookmark may have been added/removed from the list.
+            updateButtonBookmark(pathName, getCurrentLogicalPage())
+        }
+        dialog!!.show()
     }
 
     fun showAllBookmarks(pathName: String) {
@@ -2082,9 +2234,9 @@ class PDFViewer : AppCompatActivity() {
             }
         }
         dialog!!.setOnDismissListener {
+            dialog = null
             showTopBar(showGoTop = !(pdfViewer.currentYOffset == 0F))
             updateButtonBookmark(pathName, getCurrentLogicalPage())
-            dialog = null
         }
         dialog!!.show()
     }
@@ -2943,6 +3095,12 @@ class PDFViewer : AppCompatActivity() {
             pendingScrollbarSyncProgress = normalizeLogicalProgressFromPage(clampedLogicalTarget)
         }
         pendingProgrammaticLogicalPage = clampedLogicalTarget
+        if (animation) {
+            animatedJumpTarget = clampedLogicalTarget
+            animatedJumpStartedAtMs = SystemClock.uptimeMillis()
+        } else {
+            animatedJumpTarget = null
+        }
         lastLogicalScrollProgress = normalizeLogicalProgressFromPage(clampedLogicalTarget)
         pendingScrollbarSyncProgress = lastLogicalScrollProgress
         pdfViewer.jumpTo(clampedViewerTarget, animation)
@@ -3306,7 +3464,22 @@ class PDFViewer : AppCompatActivity() {
             lp.topMargin = topMargin
             pdfView.layoutParams = lp
             pdfView.post {
-                if (canAdjust && pdfViewer.pageCount > 0) {
+                val programmaticTarget = animatedJumpTarget?.takeIf {
+                    SystemClock.uptimeMillis() - animatedJumpStartedAtMs < ANIMATED_JUMP_MAX_DURATION_MS
+                }
+                if (canAdjust && pdfViewer.pageCount > 0 && programmaticTarget != null) {
+                    // A jump to a chosen page (table of contents, bookmarks,
+                    // go-to) is animating: the toolbar toggling on that scroll
+                    // must not leave the document stopped half way. Stopping
+                    // the animation is unavoidable here, so complete the jump.
+                    val startedAt = animatedJumpStartedAtMs
+                    navigateToPageTarget(programmaticTarget, animation = false)
+                    // Keep the target for the rest of the window: the toolbar
+                    // may toggle again (another resize queued with an offset
+                    // captured mid-animation) and must land on the same page.
+                    animatedJumpTarget = programmaticTarget
+                    animatedJumpStartedAtMs = startedAt
+                } else if (canAdjust && pdfViewer.pageCount > 0) {
                     pdfViewer.stopFling()
                     val stillOffset = oldYOffset - delta
                     // Top of page 1 was within the band the toolbar now covers.
@@ -4112,6 +4285,7 @@ class PDFViewer : AppCompatActivity() {
 
         buttonOpen.isGone = false
         buttonAllBookmarks.isGone = false
+        findViewById<ImageView>(R.id.buttonTableOfContentsToolbar).isGone = !hasTableOfContents()
         zoomInButton.isGone = false
         zoomOutButton.isGone = false
         resetZoomButton.isGone = false
@@ -4163,6 +4337,7 @@ class PDFViewer : AppCompatActivity() {
             R.id.buttonGetHelpToolbar,
             R.id.buttonOpenToolbar,
             R.id.buttonAllBookmarksToolbar,
+            R.id.buttonTableOfContentsToolbar,
             R.id.buttonSelectTextToolbar,
             R.id.buttonShareToolbar,
             R.id.buttonPrintToolbar,
@@ -4330,12 +4505,14 @@ class PDFViewer : AppCompatActivity() {
     private fun updateMenuRowAndSeparatorVisibility() {
         val section1: LinearLayout = findViewById(R.id.menuPanelSection1)
         val section2: LinearLayout = findViewById(R.id.menuPanelSection2)
+        val section2b: LinearLayout = findViewById(R.id.menuPanelSection2b)
         val section3: LinearLayout = findViewById(R.id.menuPanelSection3)
         val section4: LinearLayout = findViewById(R.id.menuPanelSection4)
         val section5: LinearLayout = findViewById(R.id.menuPanelSection5)
         val section6: LinearLayout = findViewById(R.id.menuPanelSection6)
 
         val sep1_2: LinearLayout = findViewById(R.id.menuPanelSectionSeparator1_2)
+        val sep2_2b: LinearLayout = findViewById(R.id.menuPanelSectionSeparator2_2b)
         val sep2_3: LinearLayout = findViewById(R.id.menuPanelSectionSeparator2_3)
         val sep3_4: LinearLayout = findViewById(R.id.menuPanelSectionSeparator3_4)
         val sep4_5: LinearLayout = findViewById(R.id.menuPanelSectionSeparator4_5)
@@ -4343,13 +4520,19 @@ class PDFViewer : AppCompatActivity() {
 
         normalizeVisibleMenuWeightSum(section1)
         normalizeVisibleMenuWeightSum(section2)
+        normalizeVisibleMenuWeightSum(section2b)
         normalizeVisibleMenuWeightSum(section3)
         normalizeVisibleMenuWeightSum(section4)
         normalizeVisibleMenuWeightSum(section5)
         normalizeVisibleMenuWeightSum(section6)
 
         val has1 = hasVisibleMenuActions(section1)
-        val has2 = hasVisibleMenuActions(section2)
+        val has2First = hasVisibleMenuActions(section2)
+        val has2b = hasVisibleMenuActions(section2b)
+        // The second row only exists in portrait (see distributeSecondaryMenuActions).
+        section2b.isGone = !has2b
+        sep2_2b.isGone = !(has2First && has2b)
+        val has2 = has2First || has2b
         val has3 = hasVisibleMenuActions(section3)
         val has4 = hasVisibleMenuActions(section4)
         val has5 = hasVisibleMenuActions(section5)
@@ -4476,7 +4659,43 @@ class PDFViewer : AppCompatActivity() {
             section6.isGone = false
         }
 
+        distributeSecondaryMenuActions(isLandscape)
         updateMenuRowAndSeparatorVisibility()
+    }
+
+    /**
+     * Lays out the "file" actions (open, bookmarks, table of contents, share,
+     * print, search, …). In landscape they all stay on one row. In portrait,
+     * when more than [MAX_SECONDARY_ACTIONS_PER_PORTRAIT_ROW] are visible, they
+     * are split evenly over two rows (e.g. 3 + 3) so the icons are not cramped.
+     */
+    private fun distributeSecondaryMenuActions(isLandscape: Boolean) {
+        val firstRow: LinearLayout = findViewById(R.id.menuPanelSection2)
+        val secondRow: LinearLayout = findViewById(R.id.menuPanelSection2b)
+        val actions = intArrayOf(
+            R.id.buttonGetHelpToolbar,
+            R.id.buttonOpenToolbar,
+            R.id.buttonAllBookmarksToolbar,
+            R.id.buttonTableOfContentsToolbar,
+            R.id.buttonSelectTextToolbar,
+            R.id.buttonShareToolbar,
+            R.id.buttonPrintToolbar,
+            R.id.buttonSearchToolbar
+        ).map { findViewById<View>(it) }
+
+        val visible = actions.filter { !it.isGone }
+        val split = !isLandscape && visible.size > MAX_SECONDARY_ACTIONS_PER_PORTRAIT_ROW
+        val firstRowVisibleCount = if (split) (visible.size + 1) / 2 else visible.size
+        val secondRowViews = if (split) visible.drop(firstRowVisibleCount).toSet() else emptySet()
+
+        // Re-add every action in its canonical order; hidden ones stay in the
+        // first row (they take no space) so they can be shown later.
+        firstRow.removeAllViews()
+        secondRow.removeAllViews()
+        actions.forEach { view ->
+            (view.parent as? ViewGroup)?.removeView(view)
+            if (view in secondRowViews) secondRow.addView(view) else firstRow.addView(view)
+        }
     }
 
     fun hideMenuPanel() {
@@ -5235,6 +5454,13 @@ class PDFViewer : AppCompatActivity() {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             selectionDownViewX = event.rawX - loc[0]
             selectionDownViewY = event.rawY - loc[1]
+            // Touching the document interrupts an animated jump to a chosen page:
+            // from now on the user drives the position, so forget that target
+            // (otherwise a later toolbar resize would jump back to it).
+            if (onPdf) {
+                pendingProgrammaticLogicalPage = null
+                animatedJumpTarget = null
+            }
         }
 
         if (selectionDragState == SelectionDragState.NONE &&

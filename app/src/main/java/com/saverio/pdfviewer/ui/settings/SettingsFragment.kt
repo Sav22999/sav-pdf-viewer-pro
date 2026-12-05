@@ -2,6 +2,9 @@ package com.saverio.pdfviewer.ui.settings
 
 import android.app.AlertDialog
 import android.app.TimePickerDialog
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -19,6 +22,8 @@ import androidx.lifecycle.ViewModelProvider
 import com.saverio.pdfviewer.R
 import com.saverio.pdfviewer.ViewerDefaultsStore
 import com.saverio.pdfviewer.db.DatabaseHandler
+import com.saverio.pdfviewer.ui.OptionsBottomSheet
+import com.saverio.pdfviewer.ui.home.RecentDocuments
 import java.util.Locale
 
 class SettingsFragment : Fragment() {
@@ -63,6 +68,14 @@ class SettingsFragment : Fragment() {
         }
         root.findViewById<TextView>(R.id.textAppVersion).text =
             getString(R.string.settings_version_label, versionName, versionCode)
+
+        root.findViewById<View>(R.id.buttonSettingsHelp).setOnClickListener {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.savpdfviewer.com/help/")))
+            } catch (_: ActivityNotFoundException) {
+                // No browser available: nothing to open the help page with.
+            }
+        }
 
         val buttonScrollVTopToBottom: ImageView =
             root.findViewById(R.id.buttonDefaultScrollVTopToBottom)
@@ -114,6 +127,10 @@ class SettingsFragment : Fragment() {
             root.findViewById(R.id.buttonDefaultNightLightStartTime)
         val buttonNightLightEndTime: TextView =
             root.findViewById(R.id.buttonDefaultNightLightEndTime)
+
+        val recentsMaxAgeContainer: View = root.findViewById(R.id.containerRecentsMaxAge)
+        val recentsMaxAgeButton: View = root.findViewById(R.id.buttonRecentsMaxAge)
+        val recentsMaxAgeValue: TextView = root.findViewById(R.id.textRecentsMaxAgeValue)
 
         val resetButton: View = root.findViewById(R.id.buttonResetViewerDefaults)
         val clearRecentsButton: View = root.findViewById(R.id.buttonClearRecents)
@@ -270,6 +287,17 @@ class SettingsFragment : Fragment() {
 
             setSelected(buttonRecentsOn.parent as View, selectedDisableRecents)
             setSelected(buttonRecentsOff.parent as View, !selectedDisableRecents)
+
+            // "Remove older than" only makes sense while recent files are kept.
+            recentsMaxAgeContainer.visibility =
+                if (selectedDisableRecents) View.GONE else View.VISIBLE
+            val maxAgeLabel = RecentDocuments.maxAgeLabel(
+                requireContext(),
+                ViewerDefaultsStore.loadRecentsMaxAgeDays(requireContext())
+            )
+            recentsMaxAgeValue.text = maxAgeLabel
+            recentsMaxAgeButton.contentDescription =
+                getString(R.string.settings_recents_max_age) + ": " + maxAgeLabel
         }
 
         fun refreshDarkFilterUi() {
@@ -486,6 +514,23 @@ class SettingsFragment : Fragment() {
             selectedDisableRecents = false
             refreshToggleUi()
             persist()
+        }
+
+        recentsMaxAgeButton.setOnClickListener {
+            val context = requireContext()
+            val options = ViewerDefaultsStore.RECENTS_MAX_AGE_OPTIONS_DAYS
+            val current = ViewerDefaultsStore.loadRecentsMaxAgeDays(context)
+            OptionsBottomSheet.show(
+                context = context,
+                title = getString(R.string.settings_recents_max_age),
+                options = options.map { RecentDocuments.maxAgeLabel(context, it) },
+                selectedIndex = options.indexOf(current)
+            ) { index ->
+                if (!isAdded) return@show
+                ViewerDefaultsStore.saveRecentsMaxAgeDays(requireContext(), options[index])
+                RecentDocuments.removeExpired(requireContext())
+                refreshToggleUi()
+            }
         }
 
         buttonDarkFilterOn.setOnClickListener {

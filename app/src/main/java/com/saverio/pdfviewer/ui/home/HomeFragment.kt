@@ -1,5 +1,6 @@
 package com.saverio.pdfviewer.ui.home
 
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Canvas
 import android.net.Uri
@@ -28,6 +29,7 @@ import com.saverio.pdfviewer.R
 import com.saverio.pdfviewer.ViewerDefaultsStore
 import com.saverio.pdfviewer.db.DatabaseHandler
 import com.saverio.pdfviewer.db.FilesModel
+import com.saverio.pdfviewer.ui.OptionsBottomSheet
 import java.io.File
 
 class HomeFragment : Fragment() {
@@ -138,6 +140,8 @@ class HomeFragment : Fragment() {
                 view?.let { currentView ->
                     val emptyText: TextView = currentView.findViewById(R.id.textNoRecents)
                     emptyText.isGone = recentsAdapter.itemCount > 0
+                    currentView.findViewById<View>(R.id.recentsActionsRow).isGone =
+                        recentsAdapter.itemCount == 0
                 }
             }
 
@@ -240,6 +244,15 @@ class HomeFragment : Fragment() {
             findNavController().navigate(R.id.navigation_settings)
         }
 
+        root.findViewById<View>(R.id.buttonRecentsSort).setOnClickListener {
+            showSortOptions()
+        }
+
+        root.findViewById<View>(R.id.buttonRecentsClear).setOnClickListener {
+            confirmClearRecents()
+        }
+
+        RecentDocuments.removeExpired(requireContext())
         renderRecents(root)
         resetAndSchedulePayoffHide()
 
@@ -248,6 +261,9 @@ class HomeFragment : Fragment() {
 
     override fun onResume() {
         super.onResume()
+        if (!ViewerDefaultsStore.loadDisableRecentFiles(requireContext())) {
+            RecentDocuments.removeExpired(requireContext())
+        }
         recentsRefreshHandler.removeCallbacks(recentsRefreshRunnable)
         recentsRefreshRunnable.run()
         resetAndSchedulePayoffHide()
@@ -275,9 +291,44 @@ class HomeFragment : Fragment() {
         payoffHideHandler.postDelayed(payoffHideRunnable, payoffHideDelayMs)
     }
 
+    private fun showSortOptions() {
+        val context = requireContext()
+        val options = ViewerDefaultsStore.RECENTS_SORT_OPTIONS
+        val current = ViewerDefaultsStore.loadRecentsSort(context)
+        OptionsBottomSheet.show(
+            context = context,
+            title = getString(R.string.home_recents_sort_by),
+            options = options.map { RecentDocuments.sortLabel(context, it) },
+            selectedIndex = options.indexOf(current)
+        ) { index ->
+            if (!isAdded) return@show
+            ViewerDefaultsStore.saveRecentsSort(requireContext(), options[index])
+            view?.let { renderRecents(it) }
+        }
+    }
+
+    private fun confirmClearRecents() {
+        AlertDialog.Builder(requireContext())
+            .setTitle(getString(R.string.viewer_defaults_clear_recents_confirm_title))
+            .setMessage(getString(R.string.viewer_defaults_clear_recents_confirm_message))
+            .setPositiveButton(getString(R.string.button_ok)) { _, _ ->
+                if (!isAdded) return@setPositiveButton
+                DatabaseHandler(requireContext()).deleteAllFiles()
+                view?.let { renderRecents(it) }
+                Toast.makeText(
+                    requireContext(),
+                    getString(R.string.viewer_defaults_clear_recents_done),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            .setNegativeButton(getString(R.string.button_close), null)
+            .show()
+    }
+
     private fun renderRecents(root: View) {
         val emptyText: TextView = root.findViewById(R.id.textNoRecents)
         val disabledState: View = root.findViewById(R.id.recentsDisabledState)
+        val actionsRow: View = root.findViewById(R.id.recentsActionsRow)
 
         if (isRecentSwipeActive) {
             hasPendingRecentsRefresh = true
@@ -289,19 +340,23 @@ class HomeFragment : Fragment() {
             // the settings screen, instead of a bare line of text.
             emptyText.isGone = true
             disabledState.isGone = false
+            actionsRow.isGone = true
             recentsAdapter.submitList(emptyList())
             return
         }
 
         disabledState.isGone = true
 
-        val database = DatabaseHandler(requireContext())
-        val recentFiles = database
-            .getFiles()
-            .sortedByDescending { it.lastUpdate.ifBlank { it.date } }
+        val context = requireContext()
+        val sort = ViewerDefaultsStore.loadRecentsSort(context)
+        val recentFiles = RecentDocuments.sort(context, DatabaseHandler(context).getFiles(), sort)
 
         emptyText.setText(R.string.home_no_recents)
         emptyText.isGone = recentFiles.isNotEmpty()
+        actionsRow.isGone = recentFiles.isEmpty()
+        val sortLabel = RecentDocuments.sortLabel(context, sort)
+        root.findViewById<TextView>(R.id.textRecentsSort).text =
+            getString(R.string.home_recents_sort_by_value, sortLabel)
         recentsAdapter.submitList(recentFiles)
     }
 

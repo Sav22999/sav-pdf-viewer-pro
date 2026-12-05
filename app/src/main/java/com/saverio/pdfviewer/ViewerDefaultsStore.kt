@@ -24,6 +24,26 @@ object ViewerDefaultsStore {
 
     private const val KEY_ACCENT_COLOR = "accent_color"
     private const val KEY_HIGH_CONTRAST = "high_contrast"
+    private const val KEY_RECENTS_SORT = "recents_sort"
+    private const val KEY_RECENTS_MAX_AGE_DAYS = "recents_max_age_days"
+
+    // Sort orders for the recent documents list on the home screen.
+    const val RECENTS_SORT_LAST_OPENED = "LAST_OPENED"
+    const val RECENTS_SORT_OLDEST_OPENED = "OLDEST_OPENED"
+    const val RECENTS_SORT_DATE_ADDED = "DATE_ADDED"
+    const val RECENTS_SORT_NAME_ASC = "NAME_ASC"
+    const val RECENTS_SORT_NAME_DESC = "NAME_DESC"
+    val RECENTS_SORT_OPTIONS = listOf(
+        RECENTS_SORT_LAST_OPENED,
+        RECENTS_SORT_OLDEST_OPENED,
+        RECENTS_SORT_DATE_ADDED,
+        RECENTS_SORT_NAME_ASC,
+        RECENTS_SORT_NAME_DESC
+    )
+
+    // "Remove recent documents older than" choices, in days (0 = never).
+    const val RECENTS_MAX_AGE_NEVER = 0
+    val RECENTS_MAX_AGE_OPTIONS_DAYS = listOf(RECENTS_MAX_AGE_NEVER, 7, 30, 90, 180, 365)
 
     const val ZOOM_MODE_ADAPT = "ADAPT"
     const val ZOOM_MODE_PERCENT = "PERCENT"
@@ -182,6 +202,41 @@ object ViewerDefaultsStore {
     fun loadDisableRecentFiles(context: Context): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return prefs.getBoolean(KEY_DISABLE_RECENT_FILES, false)
+    }
+
+    /** Load the sort order of the recent documents list (defaults to last opened first). */
+    fun loadRecentsSort(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val value = prefs.getString(KEY_RECENTS_SORT, RECENTS_SORT_LAST_OPENED)
+        return if (value in RECENTS_SORT_OPTIONS) value!! else RECENTS_SORT_LAST_OPENED
+    }
+
+    /** Persist the sort order of the recent documents list. */
+    fun saveRecentsSort(context: Context, value: String) {
+        val sanitized = if (value in RECENTS_SORT_OPTIONS) value else RECENTS_SORT_LAST_OPENED
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_RECENTS_SORT, sanitized)
+            .apply()
+    }
+
+    /**
+     * Load the maximum age (in days) of recent documents: older entries are
+     * removed automatically. [RECENTS_MAX_AGE_NEVER] (default) keeps them all.
+     */
+    fun loadRecentsMaxAgeDays(context: Context): Int {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val value = prefs.getInt(KEY_RECENTS_MAX_AGE_DAYS, RECENTS_MAX_AGE_NEVER)
+        return if (value in RECENTS_MAX_AGE_OPTIONS_DAYS) value else RECENTS_MAX_AGE_NEVER
+    }
+
+    /** Persist the maximum age (in days) of recent documents. */
+    fun saveRecentsMaxAgeDays(context: Context, days: Int) {
+        val sanitized = if (days in RECENTS_MAX_AGE_OPTIONS_DAYS) days else RECENTS_MAX_AGE_NEVER
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_RECENTS_MAX_AGE_DAYS, sanitized)
+            .apply()
     }
 
     /** Resolve the theme style resource for the given accent color key. */

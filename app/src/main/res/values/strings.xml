@@ -190,4 +190,27 @@
     <string name="settings_version_label">Version %1$s (#%2$d)</string>
     <string name="home_recent_item_content_description">Open recent document %1$s</string>
     <string name="toast_recent_document_unreadable">Cannot open this recent document. Please select it again.</string>
+    <string name="tooltip_table_of_contents">Table of contents</string>
+    <string name="tooltip_close_table_of_contents">Close table of contents</string>
+    <string name="table_of_contents_title">Table of contents</string>
+    <string name="no_table_of_contents_text">This PDF file has no table of contents.</string>
+    <string name="table_of_contents_item_content_description">%1$s, page %2$d</string>
+    <string name="option_selected_content_description">%1$s, selected</string>
+    <string name="home_recents_clear_list">Clear list</string>
+    <string name="home_recents_sort_by">Sort by</string>
+    <string name="home_recents_sort_by_value">Sort by: %1$s</string>
+    <string name="recents_sort_last_opened">Last opened</string>
+    <string name="recents_sort_oldest_opened">Least recently opened</string>
+    <string name="recents_sort_date_added">Date added</string>
+    <string name="recents_sort_name_asc">Name (A–Z)</string>
+    <string name="recents_sort_name_desc">Name (Z–A)</string>
+    <string name="settings_recents_max_age">Remove recent documents older than</string>
+    <string name="settings_recents_max_age_never">Never</string>
+    <string name="settings_recents_max_age_1_week">1 week</string>
+    <string name="settings_recents_max_age_1_month">1 month</string>
+    <string name="settings_recents_max_age_3_months">3 months</string>
+    <string name="settings_recents_max_age_6_months">6 months</string>
+    <string name="settings_recents_max_age_1_year">1 year</string>
+    <string name="table_of_contents_add_bookmark">Add page %1$d to bookmarks</string>
+    <string name="table_of_contents_remove_bookmark">Remove page %1$d from bookmarks</string>
 </resources>
