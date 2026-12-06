@@ -63,6 +63,12 @@ If you want to help to develop this app, you can open an `Issue` and send feedba
 
 You can improve this project translating it in your language on Crowdin, follow [this link](https://crowdin.com/project/sav-pdf-viewer).
 
+### Name and logo
+
+The code is under the GNU General Public License v3.0, which gives no rights to the name and logo of Sav PDF Viewer. How
+you can use them, and the files to download, are at https://www.savpdfviewer.com/logos/. A modified version you publish
+needs a name, a logo and a package identifier of its own.
+
 ### Screenshots
 
 <img src="images/screenshots/screenshot1.png" width="200px"></img><img src="images/screenshots/screenshot2.png" width="200px"></img><img src="images/screenshots/screenshot3.png" width="200px"></img><img src="images/screenshots/screenshot4.png" width="200px"></img><img src="images/screenshots/screenshot5.png" width="200px"></img>
